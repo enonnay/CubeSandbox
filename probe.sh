@@ -6,14 +6,13 @@ stamp() { echo "CHECK $(date -u +%FT%TZ) $ROLE $*"; }
 
 host() {
     mkdir -m 700 "$state"
-    echo "STATE=$state" >> "$GITHUB_ENV"
     stamp "cpu=$(awk -F ': ' '/^model name/{print $2;exit}' /proc/cpuinfo) cores=$(nproc) kernel=$(uname -r)"
     stamp "mem_MiB=$(awk '/^MemTotal/{print int($2/1024)}' /proc/meminfo) root_free_MiB=$(df -BM --output=avail "$state" | tail -1 | tr -cd '0-9')"
     for d in /dev/kvm /dev/net/tun; do
         if [[ -c $d ]]; then stamp "$d present"; else stamp "$d missing"; fi
     done
     sudo timeout 100 apt-get -o Acquire::Retries=2 update -qq
-    sudo timeout 150 apt-get -yq --no-install-recommends install age wireguard-tools qemu-system-x86 busybox-static cpio xfsprogs
+    sudo timeout 150 apt-get -yq --no-install-recommends install qemu-system-x86 busybox-static cpio xfsprogs
 }
 
 filesystem() {
@@ -80,15 +79,6 @@ check() {
     stamp "live QEMU pid=$pid KVM VM and vCPU descriptors verified"
 }
 
-identity() {
-    age-keygen -o "$state/identity" 2>/dev/null
-    age-keygen -y "$state/identity" > "$state/recipient"
-    wg genkey > "$state/private"
-    wg pubkey < "$state/private" > "$state/public"
-    sudo ip link add cube2655 type wireguard
-    stamp 'ephemeral WireGuard interface created'
-}
-
 cleanup() {
     if [[ -f "$state/vm.pid" ]] && pid=$(vm_pid); then
         sudo kill -TERM "$pid"
@@ -99,10 +89,8 @@ cleanup() {
         [[ ! -e /proc/$pid ]] || { stamp 'VM teardown failed'; return 1; }
         stamp 'QEMU stopped'
     fi
-    if ip link show cube2655 &>/dev/null; then sudo ip link delete cube2655; fi
     if mountpoint -q "$state/xfs"; then sudo umount "$state/xfs"; fi
-    rm -f "$state"/{private,identity,endpoint.age,port}
-    stamp 'test interface, private keys and XFS mount cleared'
+    stamp 'test VM and XFS mount cleared'
 }
 
 case "$1" in
@@ -110,7 +98,6 @@ case "$1" in
     storage) filesystem; [[ -c /dev/net/tun ]]; [[ $(df -B1 --output=avail "$state" | tail -1) -ge 50000000000 ]] ;;
     boot) boot ;;
     check) check ;;
-    identity) identity ;;
     cleanup) cleanup ;;
     *) exit 2 ;;
 esac

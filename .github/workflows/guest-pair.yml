@@ -1,29 +1,29 @@
-name: CubeSandbox two-runner preflight
+name: CubeSandbox two-runner Tailscale preflight
 
 on:
   push:
     branches: [validation/cube2655-guest-pair]
 
-permissions:
-  actions: read
-  contents: read
+permissions: {}
+
+concurrency:
+  group: cube2655-test-network
+  cancel-in-progress: false
 
 jobs:
   probe:
     if: github.repository == 'enonnay/CubeSandbox' && github.actor == 'enonnay' && github.ref == 'refs/heads/validation/cube2655-guest-pair'
+    permissions:
+      contents: read
+      id-token: write
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - role: control
-            peer: compute
-          - role: compute
-            peer: control
+        role: [control, compute]
     env:
       ROLE: ${{ matrix.role }}
-      PEER: ${{ matrix.peer }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -37,64 +37,29 @@ jobs:
       - name: Check XFS project quotas, TUN and free disk
         if: "!cancelled() && steps.init.outcome == 'success'"
         run: bash probe.sh storage
-      - name: Generate ephemeral identity
-        id: identity
+      - name: Join the isolated test network with GitHub OIDC
+        id: network
         if: "!cancelled() && steps.init.outcome == 'success'"
-        run: bash probe.sh identity
-      - name: Publish public recipient only
-        id: publish
-        if: "!cancelled() && steps.identity.outcome == 'success'"
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
         with:
-          name: key-${{ github.run_attempt }}-${{ matrix.role }}
-          path: ${{ env.STATE }}/recipient
-          if-no-files-found: error
-          retention-days: 1
-      - name: Wait for the other job in this run
-        id: ready
-        if: "!cancelled() && steps.publish.outcome == 'success'"
-        run: python3 pair.py wait key
-        env:
-          GH_READ_TOKEN: ${{ github.token }}
-      - name: Get peer recipient
-        id: recipient
-        if: "!cancelled() && steps.ready.outcome == 'success'"
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
-        with:
-          name: key-${{ github.run_attempt }}-${{ matrix.peer }}
-          path: ${{ env.STATE }}/peer
-      - name: Discover own UDP mapping and encrypt for peer
-        id: mapping
-        if: "!cancelled() && steps.recipient.outcome == 'success'"
-        run: python3 pair.py map
-      - name: Publish encrypted endpoint only
-        id: send
-        if: "!cancelled() && steps.mapping.outcome == 'success'"
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
-        with:
-          name: sealed-${{ github.run_attempt }}-${{ matrix.role }}
-          path: ${{ env.STATE }}/endpoint.age
-          if-no-files-found: error
-          retention-days: 1
-      - name: Wait for encrypted peer endpoint
-        id: exchanged
-        if: "!cancelled() && steps.send.outcome == 'success'"
-        run: python3 pair.py wait sealed
-        env:
-          GH_READ_TOKEN: ${{ github.token }}
-      - name: Get sealed endpoint from this run
-        id: received
-        if: "!cancelled() && steps.exchanged.outcome == 'success'"
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
-        with:
-          name: sealed-${{ github.run_attempt }}-${{ matrix.peer }}
-          path: ${{ env.STATE }}/peer
-      - name: Require direct WireGuard handshake and bidirectional TCP
-        if: "!cancelled() && steps.received.outcome == 'success'"
-        run: python3 pair.py connect
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          audience: ${{ secrets.TS_AUDIENCE }}
+          tags: tag:cube2655
+          hostname: cube2655-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.role }}
+          args: --accept-routes=false --accept-dns=false
+          use-cache: 'false'
+          log-mode: quiet
+          version: '1.104.4'
+          sha256sum: 624ea093d47d62cf56f17b8332d74b8decda4a1faa610ebc60a1de334b2b3dc9
+          timeout: 60s
+          retry: '2'
+      - name: Check both TCP directions and record direct or relay transport
+        if: "!cancelled() && steps.network.outcome == 'success'"
+        timeout-minutes: 4
+        run: python3 -u pair.py
       - name: Recheck running guest
         if: "!cancelled() && steps.guest.outcome == 'success'"
         run: bash probe.sh check
-      - name: Tear down test VM, private keys and tunnel
+      - name: Tear down test VM and storage
         if: always()
         run: bash probe.sh cleanup
