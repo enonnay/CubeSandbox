@@ -1,4 +1,4 @@
-name: Build CubeSandbox PR 2655 benchmark binaries
+name: Build upstream and common-base controls for PR 2655
 on:
   push:
     branches: [validation/cube2655-guest-pair]
@@ -15,25 +15,36 @@ jobs:
       fail-fast: false
       matrix:
         part: [api, master]
+        revision: [upstream, base]
+        include:
+          - revision: upstream
+            sha: 9caab691ad01be90a91901362a2f95bc66a02623
+            tree: b4e0b85ee8a01eac45844d57b18cb72bd8cdd950
+          - revision: base
+            sha: 17b9018af0481e320b0092173f8e8070a36aa187
+            tree: 416ec6a5a2fd21f3fdac00e0770bc2e2f590ac0d
     env:
-      CUBE_COMMIT: 79493324ff2da5a01f84c66c6be23170eb1a8597
+      CUBE_COMMIT: ${{ matrix.sha }}
+      REVISION: ${{ matrix.revision }}
       RUSTUP_TOOLCHAIN: 1.98.1
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
+          repository: TencentCloud/CubeSandbox
           ref: ${{ env.CUBE_COMMIT }}
           persist-credentials: false
           sparse-checkout: |
             CubeAPI
             CubeMaster
-            cube-envd
-            examples/cube-bench
             pkgs
       - name: Verify source and prepare release build
         run: |
           test "$(git rev-parse HEAD)" = "$CUBE_COMMIT"
-          test "$(git rev-parse 'HEAD^{tree}')" = 0c3edcfc4d07671b7098e3a495ff226eac15f55a
+          test "$(git rev-parse 'HEAD^{tree}')" = "${{ matrix.tree }}"
           mkdir out
+      - name: Pin Rust toolchain
+        if: matrix.part == 'api'
+        run: |
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
           rustc -V
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
@@ -41,30 +52,24 @@ jobs:
         with:
           go-version: '1.25.7'
           cache: false
-      - name: Compile stock cube-bench, CubeMaster and static guest helper
+      - name: Compile release CubeMaster
         if: matrix.part == 'master'
         run: |
           set -euo pipefail
           export CGO_ENABLED=0
-          (cd CubeMaster && go build -mod=readonly -trimpath -ldflags='-s -w' -o ../out/cubemaster ./cmd/cubemaster)
-          (cd examples/cube-bench && go build -mod=readonly -trimpath -ldflags='-s -w' -o ../../out/cube-bench .)
-          sudo apt-get -qq update
-          sudo apt-get -yqq install musl-tools protobuf-compiler
-          rustup target add x86_64-unknown-linux-musl
-          cd cube-envd
-          CUBE_ENVD_COMMIT="$CUBE_COMMIT" cargo build --release --locked --target x86_64-unknown-linux-musl --bin cube-envd
-          cp target/x86_64-unknown-linux-musl/release/cube-envd ../out/
+          cd CubeMaster
+          go build -mod=readonly -trimpath -ldflags='-s -w' -o "../out/cubemaster-$REVISION" ./cmd/cubemaster
       - name: Compile release CubeAPI
         if: matrix.part == 'api'
         working-directory: CubeAPI
         run: |
           cargo build --release --locked --bin cube-api
-          cp target/release/cube-api ../out/
+          cp target/release/cube-api "../out/cube-api-$REVISION"
       - name: Record release hashes
-        run: cd out && sha256sum cube* | tee ${{ matrix.part }}.sha256
+        run: cd out && sha256sum cube* | tee "$REVISION-${{ matrix.part }}.sha256"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
-          name: pr2655-${{ matrix.part }}
+          name: baseline-${{ matrix.revision }}-${{ matrix.part }}
           retention-days: 1
           path: out/
           if-no-files-found: error
