@@ -1,4 +1,5 @@
 """Collect only guest identifiers, counts and headroom on the local runner."""
+import gzip
 import json
 import os
 import re
@@ -33,8 +34,9 @@ def events():
     folder = Path("/data/log/CubeVmm")
     starts, boots = [], []
     for log in folder.glob("*"):
-        if log.is_file() and not log.name.endswith(".gz"):
-            with log.open(errors="replace") as f:
+        if log.is_file():
+            opener = gzip.open if log.name.endswith(".gz") else open
+            with opener(log, "rt", errors="replace") as f:
                 for line in f:
                     match = re.match(r"^([a-f0-9]{32}) ---", line)
                     if not match:
@@ -63,4 +65,4 @@ if __name__ == "__main__":
     starts, boots = events()
     info = {"max_live_kvm": peak, "min_free_mib": minimum, "vmm": starts, "boot": boots,
             "final_live_kvm": count_vms(), "final_cubelet_rows": census()}
-    Path("evidence.json").write_text("WITNESS " + json.dumps(info) + "\n")
+    Path("evidence.json").write_text(json.dumps(info) + "\n")

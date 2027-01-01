@@ -11,7 +11,7 @@ url = ("https://api.github.com/repos/enonnay/CubeSandbox/actions/runs/"
        + os.environ["GITHUB_RUN_ID"] + "/attempts/" + os.environ["GITHUB_RUN_ATTEMPT"] + "/jobs")
 step = sys.argv[1]
 req = urllib.request.Request(url, headers={"Authorization": "Bearer " + os.environ["READ_JOBS"]})
-deadline = time.monotonic() + (700 if step == "Trial" else 390)
+deadline = time.monotonic() + (1370 if step == "Trial" else 435)
 while time.monotonic() < deadline:
     try:
         with urllib.request.urlopen(req, timeout=10) as f:

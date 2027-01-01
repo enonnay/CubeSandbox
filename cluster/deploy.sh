@@ -35,7 +35,9 @@ prepare() {
         cd "$GITHUB_WORKSPACE/bin"
         sha256sum -c master.sha256 api.sha256
         sha256sum -c "$tools/pr.sha256"
-        chmod 755 cube-envd cube-bench cubemaster cube-api
+        sha256sum -c "$tools/controls.sha256"
+        chmod 755 cube-envd cube-bench cubemaster cube-api cube-api-* cubemaster-*
+        go build -trimpath -o route "$tools/route.go"
         for reg in ghcr.io/tencentcloud cube-sandbox-int.tencentcloudcr.com/cube-sandbox; do
             if timeout 75 docker pull -q "$reg/cube-proxy:$release" > /dev/null 2>&1; then
                 echo "$reg/cube-proxy:$release" > "$state/proxy"
@@ -114,9 +116,12 @@ cleanup() {
         sudo systemctl stop cube2655-witness
     fi
     if [[ -s $state/evidence.json ]]; then
-        sudo cat "$state/evidence.json"
+        mkdir -p "$state/public"
+        sudo cat "$state/evidence.json" > "$state/public/witness-$ROLE.json"
+        echo "CHECK $ROLE $(jq -c '{max_live_kvm,min_free_mib,final_live_kvm,final_cubelet_rows,vmm_count:(.vmm|length),boot_count:(.boot|length)}' "$state/public/witness-$ROLE.json")"
     fi
     if [[ -e $prefix/.one-click.env ]]; then
+        sudo systemctl stop c4api c4master0 c4master1 >/dev/null 2>&1 || true
         sudo timeout 55 systemctl stop cube2655-api.service cube-sandbox-control.target cube-sandbox-compute.target >/dev/null 2>&1 || true
     fi
     if mountpoint -q /data/cubelet; then

@@ -52,10 +52,10 @@ def ready():
     raise RuntimeError("both registered runner addresses must be healthy")
 
 
-def storage_ready():
+def storage_ready(port=8089):
     # Newly registered compute nodes may not be in the periodic snapshot cache yet.
     for _ in range(8):
-        conn = http.client.HTTPConnection("127.0.0.1",8089,timeout=25)
+        conn = http.client.HTTPConnection("127.0.0.1",port,timeout=25)
         try:
             conn.request("GET", "/cube/snapshot/storage?refresh=true")
             rsp = conn.getresponse()

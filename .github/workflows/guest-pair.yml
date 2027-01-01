@@ -19,7 +19,7 @@ jobs:
       actions: read
       id-token: write
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 29
     strategy:
       fail-fast: false
       matrix:
@@ -42,6 +42,15 @@ jobs:
           pattern: pr2655-*
           merge-multiple: true
           run-id: '53140566560'
+          github-token: ${{ github.token }}
+          path: bin
+      - name: Retrieve the two pinned baseline builds
+        if: matrix.role == 'control'
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          pattern: baseline-*
+          merge-multiple: true
+          run-id: '53143495368'
           github-token: ${{ github.token }}
           path: bin
       - name: Prepare disposable XFS and verify v0.9.1 release
@@ -81,7 +90,7 @@ jobs:
         run: python3 cluster/wait.py Deploy
       - name: Trial
         if: matrix.role == 'control'
-        run: python3 -u cluster/trial.py
+        run: python3 -u cluster/compare.py
       - name: Hold compute while trial runs
         if: matrix.role == 'compute'
         env:
@@ -93,3 +102,11 @@ jobs:
       - name: Report actual VMM activity and clean up
         if: always()
         run: bash cluster/deploy.sh cleanup
+      - name: Save counters and sanitized samples
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: metrics-${{ matrix.role }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/cube-pair/public/*.json
+          retention-days: 2
+          if-no-files-found: warn
