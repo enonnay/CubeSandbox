@@ -16,9 +16,11 @@ only for M. Never point this workflow at existing infrastructure.
 
 Four active compute targets share the same Debian template (1 vCPU,
 1024 MiB). The unmodified cube-bench client runs synchronized create-delete
-bursts of 10 and 20 with separate warmups, 200 attempts per level and
-three rotated rounds. Requests target one specific node each, with the
-two extra requests at c10 rotating between pairs of hosts. The proxy
+bursts of 10 and 20 with separate warmups, 40 attempts per level and
+three rotated rounds. The previous 200-attempt configuration exceeded
+the replica wait budget when two-Master bursts took over ten seconds.
+Requests target one specific node each, with the two extra requests
+at c10 rotating between pairs of hosts. The proxy
 balances create requests across active Master processes. SQL connection
 limits total 20 per configuration. Metrics record per-request timings,
 response categories, guest identifiers, VMM and boot records, DB state

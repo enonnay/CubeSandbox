@@ -20,6 +20,7 @@ TABLE = {  # revision, Masters, target count, key
     "one": ("pr", 1, 4, True),
     "two": ("pr", 2, 4, True),
 }
+ATTEMPTS = 40  # Multiple of both worker counts. Allow time for remote deletes.
 ORDER = ["two plain base one", "one base plain two", "base two plain one"]
 process = None
 known = set()
@@ -207,10 +208,10 @@ def compare():
                         raise RuntimeError("warmup failed on all nodes")
                     time.sleep(1.1)
                     ok=0
-                    for i in range(200//c):
+                    for i in range(ATTEMPTS//c):
                         ok+=measure(label+f"-b{i:02d}",arm,c)
                         time.sleep(.45)
-                    t.emit("RESULT",group=label,successful=ok,total=200)
+                    t.emit("RESULT",group=label,successful=ok,total=ATTEMPTS)
                     write("network",route_log)
                     count+=1
         t.emit("RESULT",all_batches=count,unique_ids=len(history),remaining_spec=sorted(known))
