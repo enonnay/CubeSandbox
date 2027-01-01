@@ -17,8 +17,8 @@ from diagnose import show
 
 ROOT = Path(os.environ["GITHUB_WORKSPACE"])
 STATE = Path(os.environ["RUNNER_TEMP"]) / "cube-pair"
-NODES = dict(zip((STATE / "addresses").read_text().split(), ("A", "B")))
-assert len(NODES) == 2 and os.environ["ROLE"] == "control"
+NODES = dict(zip((STATE / "targets").read_text().split(), ("A","B","C","D")))
+assert len(NODES) == 4 and os.environ["ROLE"] == "control"
 CLI = "/usr/local/services/cubetoolbox/CubeMaster/bin/cubemastercli"
 TOTAL = 20
 owned = set()
@@ -49,13 +49,13 @@ def ready():
             return
         time.sleep(2)
     emit("RESULT", registered=len(rows), identities=[NODES.get(r[0],"?") for r in rows], health=[r[1:] for r in rows])
-    raise RuntimeError("both registered runner addresses must be healthy")
+    raise RuntimeError("all registered runner addresses must be healthy")
 
 
-def storage_ready(port=8089):
+def storage_ready(port=8089,host="127.0.0.1"):
     # Newly registered compute nodes may not be in the periodic snapshot cache yet.
     for _ in range(8):
-        conn = http.client.HTTPConnection("127.0.0.1",port,timeout=25)
+        conn = http.client.HTTPConnection(host,port,timeout=25)
         try:
             conn.request("GET", "/cube/snapshot/storage?refresh=true")
             rsp = conn.getresponse()
@@ -70,7 +70,7 @@ def storage_ready(port=8089):
             if r.get("last_error"):
                 show(["storage error " + r["last_error"]])
         time.sleep(3)
-    raise RuntimeError("both nodes need writable snapshot storage")
+    raise RuntimeError("all nodes need writable snapshot storage")
 
 
 def cli(*args):
@@ -98,7 +98,7 @@ def build_template():
     global template
     submitted = cli("create-from-image", "--image", "docker.io/library/debian:bookworm-slim",
                     "--alias", "trial-"+uuid.uuid4().hex[:12], "--writable-layer-size", "1G",
-                    "--cpu", "2000", "--memory", "2000", "--enable-inject-envd",
+                    "--cpu", "1000", "--memory", "1024", "--enable-inject-envd",
                     "--envd-path", str(ROOT/"bin/cube-envd"), "--expose-port", "49983",
                     "--cmd", "/bin/sh", "--cmd=-c", "--arg", "exec sleep infinity", "--json")
     job = json.loads(submitted)["job"]
@@ -111,11 +111,11 @@ def build_template():
         replica_errors()
         raise RuntimeError("template creation failed")
     retried = False
-    for _ in range(25):
+    for _ in range(75):
         data = sql("select node_id,status,compat_status from t_cube_template_replica "
                    f"where template_id='{template}' and deleted_at is null")
         if {r[0] for r in data if r[1:] == ["READY","OK"]} == set(NODES):
-            emit("RESULT", replicas=["A","B"], cpu_millis=2000, memory_mib=2000)
+            emit("RESULT", replicas=list(NODES.values()), cpu_millis=1000, memory_mib=1024)
             return
         if any(r[1]=="FAILED" for r in data):
             replica_errors()
@@ -126,7 +126,7 @@ def build_template():
             cli("redo","--template-id",template,"--failed-only","--json")
         time.sleep(2)
     emit("RESULT", replicas=[[NODES.get(r[0],"?"),*r[1:]] for r in data])
-    raise RuntimeError("template must be ready and compatible on both nodes")
+    raise RuntimeError("template must be ready and compatible on all nodes")
 
 
 def call(method, path, body=None, key=None):

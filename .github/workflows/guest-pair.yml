@@ -1,4 +1,4 @@
-name: CubeSandbox two-node KVM concurrency four
+name: Four KVM nodes and two independent Masters at c10 and c20
 
 on:
   push:
@@ -19,13 +19,15 @@ jobs:
       actions: read
       id-token: write
     runs-on: ubuntu-24.04
-    timeout-minutes: 29
+    name: lab-${{ matrix.slot }}
+    timeout-minutes: 56
     strategy:
       fail-fast: false
       matrix:
-        role: [control, compute]
+        slot: ['0','1','2','3','4']
     env:
-      ROLE: ${{ matrix.role }}
+      ROLE: slot-${{ matrix.slot }}
+      SLOT: ${{ matrix.slot }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -35,8 +37,31 @@ jobs:
         run: bash probe.sh init
       - name: Check XFS project quotas, TUN and free disk
         run: bash probe.sh storage
+      - name: Inspect KVM capabilities
+        id: hardware
+        run: python3 cluster/topology.py inspect
+      - name: Join the isolated test network with GitHub OIDC
+        id: network
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          audience: ${{ secrets.TS_AUDIENCE }}
+          tags: tag:cube2655
+          hostname: ${{ steps.hardware.outputs.host }}
+          args: --accept-dns=false
+          use-cache: 'false'
+          log-mode: quiet
+          version: '1.104.4'
+          sha256sum: 624ea093d47d62cf56f17b8332d74b8decda4a1faa610ebc60a1de334b2b3dc9
+          timeout: 60s
+          retry: '2'
+      - name: Verify the five peers and restrict inbound services
+        id: topology
+        run: |
+          sudo "$(command -v tailscale)" set --accept-routes=false
+          python3 cluster/topology.py assign
       - name: Retrieve verified release binaries for the exact PR tree
-        if: matrix.role == 'control'
+        if: steps.topology.outputs.role == 'control' || steps.topology.outputs.role == 'replica'
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
         with:
           pattern: pr2655-*
@@ -45,7 +70,7 @@ jobs:
           github-token: ${{ github.token }}
           path: bin
       - name: Retrieve the two pinned baseline builds
-        if: matrix.role == 'control'
+        if: steps.topology.outputs.role == 'control' || steps.topology.outputs.role == 'replica'
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
         with:
           pattern: baseline-*
@@ -55,58 +80,52 @@ jobs:
           path: bin
       - name: Prepare disposable XFS and verify v0.9.1 release
         run: bash cluster/deploy.sh prepare
-      - name: Join the isolated test network with GitHub OIDC
-        id: network
-        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
-        with:
-          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
-          audience: ${{ secrets.TS_AUDIENCE }}
-          tags: tag:cube2655
-          hostname: cube2655-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.role }}
-          args: --accept-dns=false
-          use-cache: 'false'
-          log-mode: quiet
-          version: '1.104.4'
-          sha256sum: 624ea093d47d62cf56f17b8332d74b8decda4a1faa610ebc60a1de334b2b3dc9
-          timeout: 60s
-          retry: '2'
-      - name: Check both TCP directions and record direct or relay transport
-        timeout-minutes: 4
-        run: |
-          # The action supplies --accept-routes on up. Set the runner preference separately.
-          sudo "$(command -v tailscale)" set --accept-routes=false
-          python3 -u pair.py
-      - name: Wait for control plane
-        if: matrix.role == 'compute'
-        env:
-          READ_JOBS: ${{ github.token }}
-        run: python3 cluster/wait.py Deploy
-      - name: Deploy
+      - name: Deploy primary
+        if: env.ROLE == 'control'
         run: bash cluster/deploy.sh install
-      - name: Wait for compute
-        if: matrix.role == 'control'
+      - name: Wait for primary
+        if: env.ROLE != 'control' && env.ROLE != 'replica'
         env:
           READ_JOBS: ${{ github.token }}
-        run: python3 cluster/wait.py Deploy
-      - name: Trial
-        if: matrix.role == 'control'
+        run: python3 cluster/barrier.py 'Deploy primary'
+      - name: Deploy workers
+        if: env.ROLE != 'control' && env.ROLE != 'replica'
+        run: bash cluster/deploy.sh install
+      - name: Wait for workers
+        if: env.ROLE == 'control'
+        env:
+          READ_JOBS: ${{ github.token }}
+        run: python3 cluster/barrier.py 'Deploy workers'
+      - name: Benchmark
+        if: env.ROLE == 'control'
         run: python3 -u cluster/compare.py
-      - name: Hold compute while trial runs
-        if: matrix.role == 'compute'
+      - name: Start isolated replica supervisor
+        if: env.ROLE == 'replica'
+        run: |
+          sudo systemd-run --quiet --unit=replica-supervisor --working-directory="$GITHUB_WORKSPACE" \
+            --setenv=ROLE=replica --setenv=GITHUB_WORKSPACE="$GITHUB_WORKSPACE" --setenv=RUNNER_TEMP="$RUNNER_TEMP" \
+            /usr/bin/python3 -u "$GITHUB_WORKSPACE/cluster/remote.py" listen
+      - name: Hold worker while benchmark runs
+        if: env.ROLE != 'control'
         env:
           READ_JOBS: ${{ github.token }}
-        run: python3 cluster/wait.py Trial
+        run: python3 cluster/barrier.py Benchmark
+      - name: Report replica binary checks and stop supervisor
+        if: always() && env.ROLE == 'replica'
+        run: |
+          sudo systemctl stop replica-supervisor || true
+          sudo journalctl -u replica-supervisor -o cat | grep -E '^(CHECK|ERROR|DIAG) ' || true
       - name: Collect redacted failure context
-        if: failure()
+        if: failure() && env.ROLE == 'control'
         run: sudo python3 cluster/diagnose.py
       - name: Report actual VMM activity and clean up
-        if: always()
+        if: always() && steps.topology.outcome == 'success'
         run: bash cluster/deploy.sh cleanup
       - name: Save counters and sanitized samples
-        if: always()
+        if: always() && env.ROLE != 'replica'
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
-          name: metrics-${{ matrix.role }}-${{ github.run_attempt }}
+          name: scale-${{ env.ROLE }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/cube-pair/public/*.json
           retention-days: 2
           if-no-files-found: warn

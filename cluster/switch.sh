@@ -44,7 +44,7 @@ check() {
     return 1
 }
 mkdir -p api
-for ((i=0;i<n;i++));do
+for ((i=0;i<1;i++));do
     port=$((8089+i*10000))
     mkdir -p "logs$i"
     sudo sed -E "s@^([[:space:]]*http_port:).*@\\1 $port@;s@/data/log/CubeMaster@$PWD/logs$i@g;s@^([[:space:]]+max_open_conns:).*@\\1 $((20/n))@;s@^([[:space:]]+max_idle_conns:).*@\\1 $((4/n))@" "$base" >"conf$i.yaml"

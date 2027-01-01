@@ -10,23 +10,17 @@ import uuid
 from collections import Counter
 from pathlib import Path
 import trial as t
+import remote
 
 OUT = t.STATE / "public"
 OUT.mkdir(exist_ok=True)
 TABLE = {  # revision, Masters, target count, key
-    "current": ("upstream", 1, 2, False),
-    "ancestor": ("base", 1, 2, False),
-    "unkeyed": ("pr", 1, 2, False),
-    "n1m1": ("pr", 1, 1, True),
-    "n2m1": ("pr", 1, 2, True),
-    "n1m2": ("pr", 2, 1, True),
-    "n2m2": ("pr", 2, 2, True),
+    "base": ("base", 2, 4, False),
+    "plain": ("pr", 2, 4, False),
+    "one": ("pr", 1, 4, True),
+    "two": ("pr", 2, 4, True),
 }
-ORDER = [
-    "current ancestor unkeyed n2m1 n1m1 n1m2 n2m2",
-    "n2m2 n1m2 n1m1 n2m1 unkeyed ancestor current",
-    "ancestor n1m2 n2m2 current n2m1 unkeyed n1m1",
-]
+ORDER = ["two plain base one", "one base plain two", "base two plain one"]
 process = None
 known = set()
 history = set()
@@ -40,18 +34,15 @@ def write(name, obj):
 
 
 def path_sample():
-    peer = list(t.NODES)[1]
+    targets=list(t.NODES)[1:]+[remote.replica]
     try:
         st = json.loads(sp.check_output(["tailscale","status","--json"], timeout=5))
-        rows = [p for p in (st["Peer"] or {}).values() if peer in p["TailscaleIPs"]]
-        if len(rows)==1:
-            r = rows[0]
-            if r.get("CurAddr"):
-                return "direct"
-            if r.get("PeerRelay"):
-                return "peer-relay"
-            if r.get("Relay"):
-                return "derp"
+        result={}
+        for label,peer in zip("BCDM",targets):
+            rows=[p for p in (st["Peer"] or {}).values() if peer in p["TailscaleIPs"]]
+            r=rows[0] if len(rows)==1 else {}
+            result[label]="direct" if r.get("CurAddr") else "derp" if r.get("Relay") else "unknown"
+        return result
     except Exception:
         pass
     return "unknown"
@@ -80,7 +71,8 @@ def start_proxy(label, masters, nodes, key):
     with trace.open("x") as f:
         process = sp.Popen([str(t.ROOT/"bin/route"),str(masters),str(nodes),
                             "keyed" if key else "plain", uuid.uuid4().hex],
-                           cwd=t.STATE, stdout=f)
+                           cwd=t.STATE, stdout=f,env=dict(os.environ, ROTATE="1" if
+                           "-c10-b" in label and int(label[-2:])%2 else "0"))
     for _ in range(100):
         if process.poll() is not None:
             raise RuntimeError("proxy stopped before test")
@@ -123,7 +115,7 @@ def measure(label, arm, total):
     file = t.STATE / (label+".json")
     phase=label
     begin=time.time_ns()
-    args=[str(t.ROOT/"bin/cube-bench"),"--no-tui","-c","4","-n",str(total),
+    args=[str(t.ROOT/"bin/cube-bench"),"--no-tui","-c",str(total),"-n",str(total),
           "-m","create-delete","-t",t.template,"-o",str(file),"--api-url","http://127.0.0.1:3111"]
     p=sp.run(args,env=dict(os.environ,E2B_API_KEY="trial"),capture_output=True,text=True,timeout=150)
     end=time.time_ns()
@@ -132,7 +124,7 @@ def measure(label, arm, total):
         t.show((p.stdout+"\n"+p.stderr).splitlines())
         raise RuntimeError("no cube-bench result")
     report=json.loads(file.read_text())
-    assert report["config"]["concurrency"]==4
+    assert report["config"]["concurrency"]==total
     events=[json.loads(l) for l in trace.read_text().splitlines()]
     rows=report["raw"]
     for r in rows:
@@ -168,48 +160,60 @@ def measure(label, arm, total):
         result["operations_checked"]=len(accepted)
     result["verified"]=True
     write(label,result)
-    if not ids:
-        raise RuntimeError("zero successful requests in the batch")
+    return len(ids)
 
 
 def switch(rev, masters):
     stop_proxy()
+    remote.contact("stop")
     sp.run(["bash",str(t.ROOT/"cluster/switch.sh"),rev,str(masters)],check=True,timeout=105)
+    if masters==2 and rev!="stop":
+        remote.contact(rev)
     t.ready()
-    for i in range(masters):
-        t.storage_ready(8089+i*10000)
+    t.storage_ready()
+    if masters==2:
+        t.storage_ready(host=remote.replica)
 
 
 def compare():
     global phase
     done=threading.Event()
     t.ready()
+    remote.contact("check")
     t.storage_ready()
     t.build_template()
     t.storage_ready()
     t.warmup()
     initial=t.sql("select sandbox_id from sandbox_create_operation where state='succeeded'")
-    assert len(initial)==2
+    assert len(initial)==4
     history.update(x[0] for x in initial)
     prev=None
     watcher=threading.Thread(target=observe,args=(done,),daemon=True)
     watcher.start()
     try:
+        count=0
         for j, plan in enumerate(ORDER,1):
             assert set(plan.split())==set(TABLE)
             for arm in plan.split():
                 config=TABLE[arm][:2]
-                label=f"r{j}-{arm}"
-                print("CHECK starting",label,flush=True)
                 if prev!=config:
                     phase="switch"
                     switch(*config)
                     prev=config
-                measure(label+"-warm",arm,4)
-                time.sleep(.6)
-                measure(label,arm,100)
-                write("network",route_log)
-        t.emit("RESULT",all_batches=21,unique_ids=len(history),remaining_spec=sorted(known))
+                for c in ([10,20] if j!=2 else [20,10]):
+                    label=f"r{j}-{arm}-c{c}"
+                    print("CHECK starting",label,flush=True)
+                    if measure(label+"-warm",arm,c)==0:
+                        raise RuntimeError("warmup failed on all nodes")
+                    time.sleep(1.1)
+                    ok=0
+                    for i in range(200//c):
+                        ok+=measure(label+f"-b{i:02d}",arm,c)
+                        time.sleep(.45)
+                    t.emit("RESULT",group=label,successful=ok,total=200)
+                    write("network",route_log)
+                    count+=1
+        t.emit("RESULT",all_batches=count,unique_ids=len(history),remaining_spec=sorted(known))
     finally:
         done.set()
         watcher.join(6)
@@ -219,10 +223,19 @@ def compare():
 
 
 if __name__=="__main__":
+    relay=sp.Popen(["python3","-u",str(t.ROOT/"cluster/remote.py"),"share"])
     try:
+        for _ in range(50):
+            if (t.STATE/"shared.ready").exists():
+                break
+            if relay.poll() is not None:
+                raise RuntimeError("local shared service startup failed")
+            time.sleep(.2)
         compare()
     finally:
         stop_proxy()
+        relay.terminate()
+        relay.wait(timeout=10)
         if t.template:
             t.cli("delete","--template-id",t.template,"--force")
             print("CHECK template deleted")

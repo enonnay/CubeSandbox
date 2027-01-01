@@ -1,35 +1,30 @@
-# CubeSandbox two-node concurrency trial
+# CubeSandbox #2655 isolated load tests
 
-This isolated validation branch runs a
-[two-node CubeSandbox test](https://github.com/TencentCloud/CubeSandbox/pull/2655).
-Only owner pushes to this branch on the fork trigger the two standard
-Ubuntu jobs. The two-node comparison has a 29-minute timeout per runner.
+Only the owner can start these tests by pushing to the validation branch on
+the public fork. Standard ubuntu-24.04 runners only. PR and base binaries
+are pinned to 79493324 and 17b9018a. The previous two-node trial is recorded
+at revision 84346319.
 
-Each job checks KVM, XFS, free space and TUN.
-The host joins the test tailnet using GitHub OIDC and the official Tailscale
-action. The identity is restricted to this branch and the cube2655 tag.
-TS_OAUTH_CLIENT_ID and TS_AUDIENCE are repository Actions secrets.
-No private keys, endpoint addresses or node inventory are exchanged as artifacts.
+The KVM workflow uses five ephemeral hosts. A runs CubeAPI, CubeMaster,
+MySQL, Redis, CubeOps, the benchmark driver and one Cubelet. Three other
+hosts run Cubelet, and M runs the second Master on a separate VM. Jobs agree
+on roles by run, attempt, Tailscale tag, CPUID table size and slot before
+deploying any services. The traffic policy for this experiment is limited
+to the test tag. Only M receives the generated deployment config over the
+encrypted test network. The DB and Redis listeners forward to loopback
+only for M. Never point this workflow at existing infrastructure.
 
-The two jobs identify one another by run, attempt, role and tag. Temporary
-listeners bind only to each runner's Tailscale address. Compute connects to
-control on TCP 3010 and 8089. Control connects to compute on TCP 9999.
-Each connection exchanges a warm-up marker followed by 20 timed echoes.
-Path samples distinguish direct links from relays. The Tailscale action
-logs out ephemeral nodes at job completion.
+Four active compute targets share the same Debian template (1 vCPU,
+1024 MiB). The unmodified cube-bench client runs synchronized create-delete
+bursts of 10 and 20 with separate warmups, 200 attempts per level and
+three rotated rounds. Requests target one specific node each, with the
+two extra requests at c10 rotating between pairs of hosts. The proxy
+balances create requests across active Master processes. SQL connection
+limits total 20 per configuration. Metrics record per-request timings,
+response categories, guest identifiers, VMM and boot records, DB state
+checks, and inter-host transport samples. Results do not include credentials
+or host addresses.
 
-Application testing uses pinned builds of PR 79493324, upstream 9caab691
-and their common ancestor 17b9018 with the v0.9.1
-one-click data plane. The control runner hosts CubeAPI, CubeMaster, MySQL,
-Redis, a local Cubelet and the clients. The second runner hosts another
-Cubelet. The trial requires two healthy nodes, a compatible template on
-each and two successful create/delete cycles. All arms use the same stock
-cube-bench binary with a loopback proxy that fixes the target, timeout and
-restart policy and, for keyed arms, assigns fresh keys. The second proxy
-distributes requests across one or two local Master processes. Total Master
-SQL pool limits stay at 20 open and 4 idle. Both nodes remain registered.
-The one-target arms pin all requests to the control host. Two-target arms
-split requests equally. The script rotates seven arms over three rounds.
-Each arm has four warm-up cycles and 100 measured cycles per round at
-concurrency four. Public artifacts contain sanitized results and guest IDs.
-The version controls use the same PR-initialized disposable database.
+The separate control-plane benchmark exercises CubeAPI and instrumented
+Go HTTP handlers using a real disposable MySQL instance, a fixed template
+lookup and a counted execution stub. It does not start guests.

@@ -44,13 +44,24 @@ func proxy(port int) *httputil.ReverseProxy {
 
 func run(masters, targets int, keyed bool, tag string, nodes []string) {
 	var requests, creates, other atomic.Uint64
-	backends := []*httputil.ReverseProxy{proxy(8089), proxy(18089)}
+	r, err := os.ReadFile("replica")
+	if err != nil {
+		panic(err)
+	}
+	addr := strings.TrimSpace(string(r))
+	if net.ParseIP(addr) == nil {
+		panic("invalid replica")
+	}
+	endpoint, _ := url.Parse("http://" + addr + ":8089")
+	backends := []*httputil.ReverseProxy{proxy(8089), httputil.NewSingleHostReverseProxy(endpoint)}
 	balance := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
 		if r.Method == "POST" && (p == "/cube/sandbox" || p == "/cube/sandbox/idempotent") {
-			index := (creates.Add(1) - 1) % uint64(masters)
-			emit(map[string]any{"event": "dispatch", "master": index, "keyed": p == "/cube/sandbox/idempotent", "has_key": r.Header.Get("Idempotency-Key") != ""})
+			k := creates.Add(1) - 1
+			index := (k + k/4) % uint64(masters)
+			start := time.Now()
 			backends[index].ServeHTTP(w, r)
+			emit(map[string]any{"event": "dispatch", "master": index, "keyed": p == "/cube/sandbox/idempotent", "has_key": r.Header.Get("Idempotency-Key") != "", "duration_ns": time.Since(start).Nanoseconds()})
 			return
 		}
 		backends[(other.Add(1)-1)%uint64(masters)].ServeHTTP(w, r)
@@ -113,8 +124,8 @@ func run(masters, targets int, keyed bool, tag string, nodes []string) {
 				return
 			}
 			n := requests.Add(1) - 1
-			// A,B,B,A ensures balanced assignment across successive pairs of Masters.
-			i := int((n + n/2) % uint64(targets))
+			// Assign equal numbers per target across each pair of ten-request bursts.
+			i := int(n % uint64(targets))
 			body["distributionScope"] = []string{nodes[i]}
 			body["timeout"] = 300
 			body["restartPolicy"] = "Never"
@@ -126,7 +137,11 @@ func run(masters, targets int, keyed bool, tag string, nodes []string) {
 			if keyed {
 				r.Header.Set("Idempotency-Key", fmt.Sprintf("cube2655-%s-%d", tag, n))
 			}
-			r = r.WithContext(context.WithValue(r.Context(), metaKey{}, meta{n, []string{"A", "B"}[i], start}))
+			t := i
+			if os.Getenv("ROTATE") == "1" {
+				t = (i + 2) % 4
+			}
+			r = r.WithContext(context.WithValue(r.Context(), metaKey{}, meta{n, []string{"A", "B", "C", "D"}[t], start}))
 		} else if r.Method != "DELETE" || !validID.MatchString(strings.TrimPrefix(r.URL.Path, "/sandboxes/")) {
 			http.NotFound(w, r)
 			return
@@ -158,10 +173,13 @@ type meta struct {
 func main() {
 	m, _ := strconv.Atoi(os.Args[1])
 	n, _ := strconv.Atoi(os.Args[2])
-	b, err := os.ReadFile("addresses")
+	b, err := os.ReadFile("targets")
 	nodes := strings.Fields(string(b))
-	if err != nil || m < 1 || m > 2 || n < 1 || n > 2 || len(nodes) != 2 {
+	if err != nil || m < 1 || m > 2 || n != 4 || len(nodes) != 4 {
 		panic("bad topology")
+	}
+	if os.Getenv("ROTATE") == "1" {
+		nodes = []string{nodes[2], nodes[3], nodes[0], nodes[1]}
 	}
 	run(m, n, os.Args[3] == "keyed", os.Args[4], nodes)
 }

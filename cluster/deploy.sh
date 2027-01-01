@@ -6,7 +6,7 @@ test "$RUNNER_ENVIRONMENT" = github-hosted
 test "$GITHUB_REPOSITORY" = enonnay/CubeSandbox
 test "$GITHUB_REF" = refs/heads/validation/cube2655-guest-pair
 test "$GITHUB_ACTOR" = enonnay
-test "$ROLE" = control || test "$ROLE" = compute
+[[ $ROLE =~ ^(control|b|c|d|replica)$ ]]
 state="$RUNNER_TEMP/cube-pair"
 prefix=/usr/local/services/cubetoolbox
 tools="$GITHUB_WORKSPACE/cluster"
@@ -15,6 +15,13 @@ log() { echo "CHECK $(date -u +%FT%TZ) $ROLE $*"; }
 
 prepare() {
     test ! -e "$prefix"
+    if [[ $ROLE == replica ]]; then
+        cd "$GITHUB_WORKSPACE/bin"
+        sha256sum -c "$tools/pr.sha256"
+        sha256sum -c "$tools/controls.sha256"
+        chmod 755 cubemaster cubemaster-base
+        exit 0
+    fi
     test ! -e /data/cubelet
     test -c /dev/kvm && test -c /dev/net/tun
     test "$(awk '/MemAvailable:/{print $2}' /proc/meminfo)" -gt 8000000
@@ -65,12 +72,14 @@ CUBE_ARTIFACT_STORE_BACKEND=fs
 CUBE_OPS_STORE_BACKEND=fs
 CUBE_MASTER_ARTIFACT_DIRECT_DOWNLOAD_DISABLED=true
 ENV
-    if [[ $ROLE == compute ]]; then
+    if [[ $ROLE != control ]]; then
         script=install-compute.sh
         printf 'ONE_CLICK_DEPLOY_ROLE=compute\nONE_CLICK_CONTROL_PLANE_IP=%s\n' "$remote_addr" >>.env
     else
         script=install.sh
         cat >>.env <<ENV
+CUBE_SANDBOX_MYSQL_PASSWORD=$(openssl rand -hex 20)
+CUBE_SANDBOX_REDIS_PASSWORD=$(openssl rand -hex 20)
 CUBE_SANDBOX_MYSQL_IMAGE=mysql:8.0
 CUBE_SANDBOX_REDIS_IMAGE=redis:7-alpine
 CUBE_SANDBOX_CUBE_PROXY_IMAGE=$(cat "$state/proxy")
@@ -112,6 +121,11 @@ PY
 }
 
 cleanup() {
+    if [[ $ROLE == replica ]]; then
+        sudo systemctl stop bench-replica >/dev/null 2>&1 || true
+        log 'replica stopped'
+        return
+    fi
     if systemctl is-active --quiet cube2655-witness; then
         sudo systemctl stop cube2655-witness
     fi
