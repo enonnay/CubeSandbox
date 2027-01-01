@@ -1,0 +1,59 @@
+name: Load the control plane at 200, 500 and 1000 workers
+on:
+  push:
+    branches: [validation/cube2655-guest-pair]
+    paths: [cp/run.py, .github/workflows/control-load.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  load:
+    if: github.repository == 'enonnay/CubeSandbox' && github.actor == 'enonnay'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 28
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          name: http-load
+          run-id: '53149510050'
+          github-token: ${{ github.token }}
+          path: testbin
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          name: pr2655-api
+          run-id: '53140566560'
+          github-token: ${{ github.token }}
+          path: testbin
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          name: baseline-base-api
+          run-id: '53143495368'
+          github-token: ${{ github.token }}
+          path: testbin
+      - name: Check binary digests and run the MySQL load test
+        working-directory: testbin
+        run: |
+          set -euo pipefail
+          sha256sum -c <<'DIGEST'
+          facfe6ec158af6ba4a96dda6f43aa0df487e99f195355b46b5650e53c995f1e7  handler-base
+          a6b3e27656bd57fcfdca298391d2980351b255b062ca0c58dfb0c451a4e100a9  handler-pr
+          bccc52a21a6682973b4ef9ecd502d5a00dd36823b454eaf08610fe33c1c3f25b  driver
+          46599528c3e8dbab191e31c9a7459b0784fdb063d43fed33b043713c526a608f  schema.sql
+          861ed8a394d9fddfc7fad91b8cb8b47edba5e9c44e7f2d31d5a7c8f81919057f  cube-api-base
+          f4554e5c29a93b8c7897cc4ffa355192f57b5d01ccea00f35687dd1e59d10953  cube-api
+          DIGEST
+          chmod 755 cube-api* driver handler-*
+          mkdir logs
+          ulimit -n 32768
+          python3 -u ../cp/run.py
+      - name: Save measured requests and counters
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: plane-${{ github.run_attempt }}
+          path: testbin/data/
+          retention-days: 2
+          if-no-files-found: warn
