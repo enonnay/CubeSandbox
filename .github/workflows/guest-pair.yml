@@ -46,7 +46,7 @@ jobs:
           audience: ${{ secrets.TS_AUDIENCE }}
           tags: tag:cube2655
           hostname: cube2655-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.role }}
-          args: --accept-routes=false --accept-dns=false
+          args: --accept-dns=false
           use-cache: 'false'
           log-mode: quiet
           version: '1.104.4'
@@ -56,7 +56,10 @@ jobs:
       - name: Check both TCP directions and record direct or relay transport
         if: "!cancelled() && steps.network.outcome == 'success'"
         timeout-minutes: 4
-        run: python3 -u pair.py
+        run: |
+          # The action supplies --accept-routes on up. Set the runner preference separately.
+          sudo "$(command -v tailscale)" set --accept-routes=false
+          python3 -u pair.py
       - name: Recheck running guest
         if: "!cancelled() && steps.guest.outcome == 'success'"
         run: bash probe.sh check
