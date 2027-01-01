@@ -1,12 +1,11 @@
-# CubeSandbox two-runner Tailscale preflight
+# CubeSandbox two-node concurrency trial
 
-This isolated validation branch checks hosting prerequisites for a
+This isolated validation branch runs a
 [two-node CubeSandbox test](https://github.com/TencentCloud/CubeSandbox/pull/2655).
 Only owner pushes to this branch on the fork trigger the two standard
-Ubuntu jobs. Each job has a 12-minute timeout.
+Ubuntu jobs. The two-node trial has a 25-minute timeout per runner.
 
-Each job boots an isolated Linux guest using QEMU and KVM, verifies its
-serial marker and KVM descriptors, and checks XFS, free space and TUN.
+Each job checks KVM, XFS, free space and TUN.
 The host joins the test tailnet using GitHub OIDC and the official Tailscale
 action. The identity is restricted to this branch and the cube2655 tag.
 TS_OAUTH_CLIENT_ID and TS_AUDIENCE are repository Actions secrets.
@@ -19,6 +18,12 @@ Each connection exchanges a warm-up marker followed by 20 timed echoes.
 Path samples distinguish direct links from relays. The Tailscale action
 logs out ephemeral nodes at job completion.
 
-These are network diagnostics, not application benchmarks. A relay result
-is useful for functional testing but unsuitable for a direct-link baseline.
-No CubeSandbox services or PR binaries are started in this preflight.
+Application testing uses a SHA-pinned build of PR 79493324 with the v0.9.1
+one-click data plane. The control runner hosts CubeAPI, CubeMaster, MySQL,
+Redis, a local Cubelet and the clients. The second runner hosts another
+Cubelet. The trial requires two healthy nodes, a compatible template on
+each and two successful create/delete cycles. Stock cube-bench uses the
+default scheduler. A separate client sends a unique key per request with
+two workers pinned to each node. Each trial runs 20 cycles at concurrency
+four. The two clients use different timing boundaries and routing.
+Do not use this trial to estimate the cost of idempotency.

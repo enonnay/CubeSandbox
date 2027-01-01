@@ -1,9 +1,9 @@
-name: CubeSandbox two-runner Tailscale preflight
+name: CubeSandbox two-node KVM concurrency four
 
 on:
   push:
     branches: [validation/cube2655-guest-pair]
-    paths: [probe.sh, pair.py, 'cluster/**']
+    paths: [probe.sh, pair.py, 'cluster/**', .github/workflows/guest-pair.yml]
 
 permissions: {}
 
@@ -16,9 +16,10 @@ jobs:
     if: github.repository == 'enonnay/CubeSandbox' && github.actor == 'enonnay' && github.ref == 'refs/heads/validation/cube2655-guest-pair'
     permissions:
       contents: read
+      actions: read
       id-token: write
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
@@ -32,15 +33,21 @@ jobs:
       - name: Inspect host and install test tools
         id: init
         run: bash probe.sh init
-      - name: Boot isolated Linux with hardware acceleration only
-        id: guest
-        run: bash probe.sh boot
       - name: Check XFS project quotas, TUN and free disk
-        if: "!cancelled() && steps.init.outcome == 'success'"
         run: bash probe.sh storage
+      - name: Retrieve verified release binaries for the exact PR tree
+        if: matrix.role == 'control'
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          pattern: pr2655-*
+          merge-multiple: true
+          run-id: '53140566560'
+          github-token: ${{ github.token }}
+          path: bin
+      - name: Prepare disposable XFS and verify v0.9.1 release
+        run: bash cluster/deploy.sh prepare
       - name: Join the isolated test network with GitHub OIDC
         id: network
-        if: "!cancelled() && steps.init.outcome == 'success'"
         uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
         with:
           oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
@@ -55,15 +62,34 @@ jobs:
           timeout: 60s
           retry: '2'
       - name: Check both TCP directions and record direct or relay transport
-        if: "!cancelled() && steps.network.outcome == 'success'"
         timeout-minutes: 4
         run: |
           # The action supplies --accept-routes on up. Set the runner preference separately.
           sudo "$(command -v tailscale)" set --accept-routes=false
           python3 -u pair.py
-      - name: Recheck running guest
-        if: "!cancelled() && steps.guest.outcome == 'success'"
-        run: bash probe.sh check
-      - name: Tear down test VM and storage
+      - name: Wait for control plane
+        if: matrix.role == 'compute'
+        env:
+          READ_JOBS: ${{ github.token }}
+        run: python3 cluster/wait.py Deploy
+      - name: Deploy
+        run: bash cluster/deploy.sh install
+      - name: Wait for compute
+        if: matrix.role == 'control'
+        env:
+          READ_JOBS: ${{ github.token }}
+        run: python3 cluster/wait.py Deploy
+      - name: Trial
+        if: matrix.role == 'control'
+        run: python3 -u cluster/trial.py
+      - name: Hold compute while trial runs
+        if: matrix.role == 'compute'
+        env:
+          READ_JOBS: ${{ github.token }}
+        run: python3 cluster/wait.py Trial
+      - name: Collect redacted failure context
+        if: failure()
+        run: sudo python3 cluster/diagnose.py
+      - name: Report actual VMM activity and clean up
         if: always()
-        run: bash probe.sh cleanup
+        run: bash cluster/deploy.sh cleanup

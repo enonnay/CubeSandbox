@@ -74,6 +74,7 @@ def receive(s, role, port, index):
 
 def serve(local, peer, port):
     with socket.socket() as listener:
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         listener.settimeout(55)
         listener.bind((local, port))
         listener.listen(1)
@@ -131,4 +132,7 @@ def probe(local, peer):
 
 
 if __name__ == "__main__":
-    probe(*discover())
+    local, peer = discover()
+    probe(local, peer)
+    from pathlib import Path
+    (Path(os.environ["RUNNER_TEMP"]) / "cube-pair/addresses").write_text(f"{local} {peer}\n")
