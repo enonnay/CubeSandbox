@@ -52,6 +52,27 @@ def ready():
     raise RuntimeError("both registered runner addresses must be healthy")
 
 
+def storage_ready():
+    # Newly registered compute nodes may not be in the periodic snapshot cache yet.
+    for _ in range(8):
+        conn = http.client.HTTPConnection("127.0.0.1",8089,timeout=25)
+        try:
+            conn.request("GET", "/cube/snapshot/storage?refresh=true")
+            rsp = conn.getresponse()
+            data = json.loads(rsp.read()).get("data", [])
+        finally:
+            conn.close()
+        modes = {r["node_id"]:r.get("mode","unknown").lower() for r in data}
+        emit("RESULT", storage={NODES.get(n,"?"):m for n,m in modes.items()})
+        if set(modes)==set(NODES) and all(m in ("healthy","warn") for m in modes.values()):
+            return
+        for r in data:
+            if r.get("last_error"):
+                show(["storage error " + r["last_error"]])
+        time.sleep(3)
+    raise RuntimeError("both nodes need writable snapshot storage")
+
+
 def cli(*args):
     p = sp.run(["sudo", CLI, "-a", "127.0.0.1", "--timeout", "6m", "template", *args],
                capture_output=True, text=True, timeout=375)
@@ -242,7 +263,9 @@ def keyed():
 
 def run():
     ready()
+    storage_ready()
     build_template()
+    storage_ready()
     warmup()
     ready()
     errors = stock()
