@@ -1,0 +1,58 @@
+name: Build isolated control-plane test binaries
+on:
+  push:
+    branches: [validation/cube2655-guest-pair]
+    paths: ['cp/*.go', .github/workflows/control-build.yml]
+permissions:
+  contents: read
+jobs:
+  compile:
+    if: github.repository == 'enonnay/CubeSandbox' && github.actor == 'enonnay'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: 79493324ff2da5a01f84c66c6be23170eb1a8597
+          path: pr
+          persist-credentials: false
+          sparse-checkout: |
+            CubeMaster
+            pkgs
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: TencentCloud/CubeSandbox
+          ref: 17b9018af0481e320b0092173f8e8070a36aa187
+          path: base
+          persist-credentials: false
+          sparse-checkout: |
+            CubeMaster
+            pkgs
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version: '1.25.7'
+          cache: false
+      - name: Compile real HTTP handlers with an instrumented execution boundary
+        run: |
+          set -euo pipefail
+          test "$(git -C pr rev-parse 'HEAD^{tree}')" = 0c3edcfc4d07671b7098e3a495ff226eac15f55a
+          test "$(git -C base rev-parse 'HEAD^{tree}')" = 416ec6a5a2fd21f3fdac00e0770bc2e2f590ac0d
+          mkdir out
+          export CGO_ENABLED=0
+          for rev in pr base; do
+            cp "cp/master-${rev}_test.go" "$rev/CubeMaster/pkg/service/httpservice/cube/c4_load_test.go"
+            (cd "$rev/CubeMaster"; go test -mod=readonly -trimpath -ldflags='-s -w' -c -o "../../out/handler-$rev" ./pkg/service/httpservice/cube)
+          done
+          go build -trimpath -o out/driver cp/driver.go
+          sed -n '/^CREATE TABLE/,/ENGINE=InnoDB/p' pr/pkgs/cubedb/migrate/migrations/mysql/*_sandbox_create_operation.sql > out/schema.sql
+          grep -q sandbox_create_operation out/schema.sql
+          cd out && sha256sum handler-* driver schema.sql | tee handlers.sha256
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: http-load
+          path: out/
+          retention-days: 1
+          if-no-files-found: error
