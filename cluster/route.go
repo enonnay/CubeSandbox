@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -63,6 +64,18 @@ func run(masters, targets int, keyed bool, tag string, nodes []string) {
 			return err
 		}
 		resp.Body = io.NopCloser(bytes.NewReader(b))
+		// Keep the wire body intact. The bench client may negotiate gzip.
+		if strings.EqualFold(resp.Header.Get("Content-Encoding"), "gzip") {
+			z, err := gzip.NewReader(bytes.NewReader(b))
+			if err != nil {
+				return err
+			}
+			defer z.Close()
+			b, err = io.ReadAll(io.LimitReader(z, 1<<20))
+			if err != nil {
+				return err
+			}
+		}
 		sid := strings.TrimPrefix(req.URL.Path, "/sandboxes/")
 		if req.Method == "POST" {
 			var v struct {
@@ -79,6 +92,7 @@ func run(masters, targets int, keyed bool, tag string, nodes []string) {
 			row["code"] = string(masterCode.Find(b))
 		}
 		if req.Method == "POST" {
+			row["gzip"] = strings.EqualFold(resp.Header.Get("Content-Encoding"), "gzip")
 			// Use the incoming request context for measurement metadata only.
 			m := req.Context().Value(metaKey{}).(meta)
 			row["seq"] = m.Seq
