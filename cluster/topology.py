@@ -10,17 +10,14 @@ import sys
 import time
 from pathlib import Path
 
-state = Path(os.environ['RUNNER_TEMP'])/'cube-pair'
-session = f"cube2655-{os.environ['GITHUB_RUN_ID']}-{os.environ['GITHUB_RUN_ATTEMPT']}"
+if sys.argv[1]!='entries':
+    state = Path(os.environ['RUNNER_TEMP'])/'cube-pair'
+    session = f"cube2655-{os.environ['GITHUB_RUN_ID']}-{os.environ['GITHUB_RUN_ATTEMPT']}"
 roles = ['control','b','c','d','replica']
 
 def inventory():
     # Check the KVM CPUID table size before selecting a host for CubeVMM.
-    raw = bytearray(8+256*40)
-    struct.pack_into("I",raw,0,256)
-    with open('/dev/kvm','rb') as fd:
-        fcntl.ioctl(fd,0xc008ae05,raw)
-    entries = struct.unpack_from("I",raw)[0]
+    entries = int(subprocess.check_output(["sudo","python3",__file__,"entries"]))
     # Hosts previously observed to reject CubeVMM CPUID construction get the
     # non-guest role first. All four data-plane hosts still need live checks.
     risk = int(bool(re.search(r'AMD EPYC 9V(45|74)', Path('/proc/cpuinfo').read_text())))
@@ -78,5 +75,11 @@ def assign():
             continue
         rule('-i','tailscale0','-s',addr,'-d',peers[role],'-p','tcp','-m','multiport','--dports',ports,'-j','ACCEPT')
 
-if __name__=='__main__':
+if __name__=='__main__' and sys.argv[1]=='entries':
+    raw = bytearray(8+256*40)
+    struct.pack_into("I",raw,0,256)
+    with open('/dev/kvm','rb') as fd:
+        fcntl.ioctl(fd,0xc008ae05,raw)
+    print(struct.unpack_from("I",raw)[0])
+elif __name__=='__main__':
     inventory() if sys.argv[1]=='inspect' else assign()
