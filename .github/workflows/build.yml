@@ -1,0 +1,70 @@
+name: Build CubeSandbox PR 2655 benchmark binaries
+on:
+  push:
+    branches: [validation/cube2655-guest-pair]
+    paths: [.github/workflows/build.yml]
+
+permissions:
+  contents: read
+jobs:
+  build:
+    if: github.repository == 'enonnay/CubeSandbox' && github.actor == 'enonnay'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 27
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [api, master]
+    env:
+      CUBE_COMMIT: 79493324ff2da5a01f84c66c6be23170eb1a8597
+      RUSTUP_TOOLCHAIN: 1.98.1
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ env.CUBE_COMMIT }}
+          persist-credentials: false
+          sparse-checkout: |
+            CubeAPI
+            CubeMaster
+            cube-envd
+            examples/cube-bench
+            pkgs
+      - name: Verify source and prepare release build
+        run: |
+          test "$(git rev-parse HEAD)" = "$CUBE_COMMIT"
+          test "$(git rev-parse 'HEAD^{tree}')" = 0c3edcfc4d07671b7098e3a495ff226eac15f55a
+          mkdir out
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          rustc -V
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        if: matrix.part == 'master'
+        with:
+          go-version: '1.25.7'
+          cache: false
+      - name: Compile stock cube-bench, CubeMaster and static guest helper
+        if: matrix.part == 'master'
+        run: |
+          set -euo pipefail
+          export CGO_ENABLED=0
+          (cd CubeMaster && go build -mod=readonly -trimpath -ldflags='-s -w' -o ../out/cubemaster ./cmd/cubemaster)
+          (cd examples/cube-bench && go build -mod=readonly -trimpath -ldflags='-s -w' -o ../../out/cube-bench .)
+          sudo apt-get -qq update
+          sudo apt-get -yqq install musl-tools protobuf-compiler
+          rustup target add x86_64-unknown-linux-musl
+          cd cube-envd
+          CUBE_ENVD_COMMIT="$CUBE_COMMIT" cargo build --release --locked --target x86_64-unknown-linux-musl --bin cube-envd
+          cp target/x86_64-unknown-linux-musl/release/cube-envd ../out/
+      - name: Compile release CubeAPI
+        if: matrix.part == 'api'
+        working-directory: CubeAPI
+        run: |
+          cargo build --release --locked --bin cube-api
+          cp target/release/cube-api ../out/
+      - name: Record release hashes
+        run: cd out && sha256sum cube* | tee ${{ matrix.part }}.sha256
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: pr2655-${{ matrix.part }}
+          retention-days: 1
+          path: out/
+          if-no-files-found: error

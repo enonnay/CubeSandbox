@@ -3,6 +3,7 @@ name: CubeSandbox two-runner Tailscale preflight
 on:
   push:
     branches: [validation/cube2655-guest-pair]
+    paths: [probe.sh, pair.py, 'cluster/**']
 
 permissions: {}
 
