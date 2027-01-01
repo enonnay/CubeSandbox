@@ -24,7 +24,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        slot: ['0','1','2','3','4']
+        slot: ['0','1','2','3','4','5']
     env:
       ROLE: slot-${{ matrix.slot }}
       SLOT: ${{ matrix.slot }}
@@ -40,7 +40,16 @@ jobs:
       - name: Inspect KVM capabilities
         id: hardware
         run: python3 cluster/topology.py inspect
+      - name: Guest CPU eligible
+        if: steps.hardware.outputs.eligible == 'yes'
+        run: echo 'CHECK eligible for guest preflight'
+      - name: Choose five participants before joining the network
+        id: select
+        env:
+          READ_JOBS: ${{ github.token }}
+        run: python3 cluster/topology.py choose
       - name: Join the isolated test network with GitHub OIDC
+        if: steps.select.outputs.participate == 'yes'
         id: network
         uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
         with:
@@ -56,6 +65,7 @@ jobs:
           timeout: 60s
           retry: '2'
       - name: Verify the five peers and restrict inbound services
+        if: steps.select.outputs.participate == 'yes'
         id: topology
         run: |
           sudo "$(command -v tailscale)" set --accept-routes=false
@@ -79,17 +89,18 @@ jobs:
           github-token: ${{ github.token }}
           path: bin
       - name: Prepare disposable XFS and verify v0.9.1 release
+        if: steps.select.outputs.participate == 'yes'
         run: bash cluster/deploy.sh prepare
       - name: Deploy primary
         if: env.ROLE == 'control'
         run: bash cluster/deploy.sh install
       - name: Wait for primary
-        if: env.ROLE != 'control' && env.ROLE != 'replica'
+        if: steps.select.outputs.participate == 'yes' && env.ROLE != 'control' && env.ROLE != 'replica'
         env:
           READ_JOBS: ${{ github.token }}
         run: python3 cluster/barrier.py 'Deploy primary'
       - name: Deploy workers
-        if: env.ROLE != 'control' && env.ROLE != 'replica'
+        if: steps.select.outputs.participate == 'yes' && env.ROLE != 'control' && env.ROLE != 'replica'
         run: bash cluster/deploy.sh install
       - name: Wait for workers
         if: env.ROLE == 'control'
@@ -106,7 +117,7 @@ jobs:
             --setenv=ROLE=replica --setenv=GITHUB_WORKSPACE="$GITHUB_WORKSPACE" --setenv=RUNNER_TEMP="$RUNNER_TEMP" \
             /usr/bin/python3 -u "$GITHUB_WORKSPACE/cluster/remote.py" listen
       - name: Hold worker while benchmark runs
-        if: env.ROLE != 'control'
+        if: steps.select.outputs.participate == 'yes' && env.ROLE != 'control'
         env:
           READ_JOBS: ${{ github.token }}
         run: python3 cluster/barrier.py Benchmark
@@ -122,7 +133,7 @@ jobs:
         if: always() && steps.topology.outcome == 'success'
         run: bash cluster/deploy.sh cleanup
       - name: Save counters and sanitized samples
-        if: always() && env.ROLE != 'replica'
+        if: always() && steps.topology.outcome == 'success' && env.ROLE != 'replica'
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: scale-${{ env.ROLE }}-${{ github.run_attempt }}

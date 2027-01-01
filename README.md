@@ -5,7 +5,9 @@ the public fork. Standard ubuntu-24.04 runners only. PR and base binaries
 are pinned to 79493324 and 17b9018a. The previous two-node trial is recorded
 at revision 84346319.
 
-The KVM workflow uses five ephemeral hosts. A runs CubeAPI, CubeMaster,
+The KVM workflow screens six candidates and selects five ephemeral hosts.
+One candidate exits before joining the test network. Previously incompatible
+CPU models can only serve as the second Master. A runs CubeAPI, CubeMaster,
 MySQL, Redis, CubeOps, the benchmark driver and one Cubelet. Three other
 hosts run Cubelet, and M runs the second Master on a separate VM. Jobs agree
 on roles by run, attempt, Tailscale tag, CPUID table size and slot before

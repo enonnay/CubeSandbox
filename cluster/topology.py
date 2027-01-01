@@ -8,6 +8,7 @@ import struct
 import subprocess
 import sys
 import time
+import urllib.request
 from pathlib import Path
 
 if sys.argv[1]!='entries':
@@ -24,6 +25,39 @@ def inventory():
     print('CHECK CPUID entries',entries,'previously incompatible model',bool(risk))
     with open(os.environ['GITHUB_OUTPUT'],'a') as f:
         print(f"host={session}-s{os.environ['SLOT']}-k{risk*1000+entries}",file=f)
+        print('eligible='+('no' if risk else 'yes'),file=f)
+
+def select_slots(jobs):
+    markers={}
+    for j in jobs:
+        if not re.fullmatch('lab-[0-5]',j['name']):
+            continue
+        for step in j['steps']:
+            if step['name']=='Guest CPU eligible' and step['conclusion'] in ('success','skipped'):
+                markers[j['name'][-1]]=step['conclusion']=='success'
+    if len(markers)<6:
+        return None
+    if sum(markers.values())<4:
+        raise RuntimeError('fewer than four eligible KVM candidates')
+    return sorted(markers,key=lambda s:(not markers[s],s))[:5]
+
+def choose():
+    url=('https://api.github.com/repos/enonnay/CubeSandbox/actions/runs/'+
+         os.environ['GITHUB_RUN_ID']+'/attempts/'+os.environ['GITHUB_RUN_ATTEMPT']+'/jobs')
+    req=urllib.request.Request(url,headers={'Authorization':'Bearer '+os.environ['READ_JOBS']})
+    for _ in range(40):
+        try:
+            with urllib.request.urlopen(req,timeout=8) as f:
+                chosen=select_slots(json.load(f)['jobs'])
+            if chosen:
+                print('CHECK selected hosts',chosen,flush=True)
+                with open(os.environ['GITHUB_OUTPUT'],'a') as f:
+                    print('participate='+('yes' if os.environ['SLOT'] in chosen else 'no'),file=f)
+                return
+        except (OSError,ValueError):
+            pass
+        time.sleep(4)
+    raise RuntimeError('missing candidate markers')
 
 def assign():
     for _ in range(100):
@@ -31,7 +65,7 @@ def assign():
         found={}
         for node in [status['Self'],*(status.get('Peer') or {}).values()]:
             name=node['HostName']
-            m=re.fullmatch(session+r'-s([0-4])-k([0-9]{1,4})',name)
+            m=re.fullmatch(session+r'-s([0-5])-k([0-9]{1,4})',name)
             if not m or 'tag:cube2655' not in (node.get('Tags') or []):
                 continue
             if node!=status['Self'] and not node['Online']:
@@ -82,4 +116,4 @@ if __name__=='__main__' and sys.argv[1]=='entries':
         fcntl.ioctl(fd,0xc008ae05,raw)
     print(struct.unpack_from("I",raw)[0])
 elif __name__=='__main__':
-    inventory() if sys.argv[1]=='inspect' else assign()
+    {'inspect':inventory,'choose':choose,'assign':assign}[sys.argv[1]]()
