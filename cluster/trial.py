@@ -57,8 +57,20 @@ def cli(*args):
                capture_output=True, text=True, timeout=375)
     if p.returncode:
         show((p.stderr+"\n"+p.stdout).splitlines())
+        replica_errors()
         raise RuntimeError("template command failed: " + args[0])
     return p.stdout
+
+
+def replica_errors():
+    if not template or not re.fullmatch(r"[a-zA-Z0-9_-]+", template):
+        return
+    for node, phase, message in sql("select node_id,last_error_phase, left(error_message,800) "
+                                    f"from t_cube_template_replica where template_id='{template}' "
+                                    "and deleted_at is null and status='FAILED'"):
+        show([f"replica failed on {NODES.get(node,'?')} phase {phase}: {message}"])
+        reasons = re.findall(r'cpuid|vcpu|incompatible|permission denied|connection refused|quota|not found|deadline exceeded|timeout|network|unavailable|memory|KVM|artifact|snapshot|internal error|unsupported|failed precondition|invalid argument', message, re.I)
+        emit("RESULT", failed_node=NODES.get(node,'?'), phase=phase, reasons=reasons[:12])
 
 
 def build_template():
@@ -75,13 +87,22 @@ def build_template():
     watched = json.loads(cli("watch", "--job-id", job["job_id"], "--json"))["job"]
     if watched["status"] != "READY":
         show([str(watched.get("error_message"))])
+        replica_errors()
         raise RuntimeError("template creation failed")
-    for _ in range(30):
+    retried = False
+    for _ in range(25):
         data = sql("select node_id,status,compat_status from t_cube_template_replica "
                    f"where template_id='{template}' and deleted_at is null")
         if {r[0] for r in data if r[1:] == ["READY","OK"]} == set(NODES):
             emit("RESULT", replicas=["A","B"], cpu_millis=2000, memory_mib=2000)
             return
+        if any(r[1]=="FAILED" for r in data):
+            replica_errors()
+            if retried:
+                break
+            retried = True
+            print("CHECK retry failed template replica once")
+            cli("redo","--template-id",template,"--failed-only","--json")
         time.sleep(2)
     emit("RESULT", replicas=[[NODES.get(r[0],"?"),*r[1:]] for r in data])
     raise RuntimeError("template must be ready and compatible on both nodes")
