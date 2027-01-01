@@ -123,7 +123,9 @@ def build_template():
                 break
             retried = True
             print("CHECK retry failed template replica once")
-            cli("redo","--template-id",template,"--failed-only","--json")
+            repair = json.loads(cli("redo","--template-id",template,"--failed-only","--json"))["job"]
+            finished = json.loads(cli("watch","--job-id",repair["job_id"],"--json"))["job"]
+            print("CHECK replica retry finished",finished["status"],flush=True)
         time.sleep(2)
     emit("RESULT", replicas=[[NODES.get(r[0],"?"),*r[1:]] for r in data])
     raise RuntimeError("template must be ready and compatible on all nodes")
